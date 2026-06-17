@@ -1,0 +1,767 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>RealityOS — Live Vision Engine</title>
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+html,body{width:100%;height:100%;overflow:hidden;background:#010509;
+  font-family:'JetBrains Mono','Courier New',monospace;color:#e8f4ff;
+  -webkit-font-smoothing:antialiased;-webkit-tap-highlight-color:transparent}
+
+/* ── CAMERA VIDEO ── */
+#camVideo{
+  position:fixed;inset:0;width:100%;height:100%;
+  object-fit:cover;z-index:0;opacity:0;
+  transition:opacity 1s ease;pointer-events:none;
+}
+#camVideo.active{opacity:0.9}
+
+/* ── DETECTION OVERLAY (boxes + skeleton drawn over camera) ── */
+#detCanvas{
+  position:fixed;inset:0;width:100%;height:100%;z-index:1;
+  pointer-events:none;opacity:0;transition:opacity .6s;
+}
+#detCanvas.active{opacity:1}
+
+/* ── BACKGROUND LAYERS ── */
+#noCamBg{
+  position:fixed;inset:0;z-index:0;
+  background:radial-gradient(ellipse at 50% 40%,rgba(10,132,255,0.1) 0%,#010509 68%);
+  transition:opacity .6s;
+}
+#vignette{
+  position:fixed;inset:0;z-index:2;pointer-events:none;
+  background:radial-gradient(ellipse at center,rgba(1,5,9,0.05) 0%,rgba(1,5,9,0.55) 100%);
+}
+#scanGrid{
+  position:fixed;inset:0;z-index:2;pointer-events:none;
+  background-image:
+    linear-gradient(rgba(10,132,255,0.04) 1px,transparent 1px),
+    linear-gradient(90deg,rgba(10,132,255,0.04) 1px,transparent 1px);
+  background-size:52px 52px;
+}
+#jarvisScan{
+  position:fixed;left:0;right:0;height:2px;z-index:4;pointer-events:none;
+  background:linear-gradient(90deg,transparent,rgba(0,212,255,0.55),transparent);
+  animation:scanDown 2.8s linear infinite;opacity:0;transition:opacity .4s;
+}
+@keyframes scanDown{0%{top:50px}100%{top:calc(100% - 80px)}}
+#jarvisScan.on{opacity:1}
+
+/* ── THREE.JS CANVAS (ambient background scene, behind camera+overlay) ── */
+#threeCanvas{
+  position:fixed;inset:0;z-index:0;
+  cursor:grab;touch-action:none;
+  opacity:0.5;transition:opacity .6s;
+}
+#threeCanvas.dimmed{opacity:0.16}
+#threeCanvas:active{cursor:grabbing}
+
+/* ── CORNER BRACKETS ── */
+.corner{position:fixed;width:20px;height:20px;z-index:8;pointer-events:none}
+#cTL{top:50px;left:10px;border-top:1.5px solid rgba(0,212,255,.5);border-left:1.5px solid rgba(0,212,255,.5)}
+#cTR{top:50px;right:10px;border-top:1.5px solid rgba(0,212,255,.5);border-right:1.5px solid rgba(0,212,255,.5)}
+#cBL{bottom:82px;left:10px;border-bottom:1.5px solid rgba(0,212,255,.5);border-left:1.5px solid rgba(0,212,255,.5)}
+#cBR{bottom:82px;right:10px;border-bottom:1.5px solid rgba(0,212,255,.5);border-right:1.5px solid rgba(0,212,255,.5)}
+
+/* ── TOP HUD ── */
+#hudTop{
+  position:fixed;top:0;left:0;right:0;z-index:20;
+  display:flex;justify-content:space-between;align-items:center;
+  padding:8px 14px;
+  background:linear-gradient(180deg,rgba(1,5,9,0.95) 0%,transparent 100%);
+  border-bottom:1px solid rgba(0,212,255,0.1);
+  min-height:46px;
+}
+.hudLogo{color:#00d4ff;font-size:10px;letter-spacing:.2em;white-space:nowrap}
+.hudRight{display:flex;align-items:center;gap:10px;flex-shrink:0}
+.hudMode{font-size:8px;letter-spacing:.15em;white-space:nowrap}
+.hudLive{display:flex;align-items:center;gap:4px;font-size:8px;letter-spacing:.12em;white-space:nowrap}
+.liveDot{width:6px;height:6px;border-radius:50%;flex-shrink:0}
+@keyframes blink{0%,100%{opacity:1}50%{opacity:0.2}}
+
+/* ── MODEL LOAD / SCAN PROGRESS ── */
+#scanBar{
+  position:fixed;top:50px;left:14px;z-index:20;
+  font-size:7px;color:rgba(0,212,255,0.6);letter-spacing:.12em;
+  max-width:62vw;
+}
+#scanProgress{margin-top:3px;width:120px;height:1px;background:rgba(0,212,255,0.1)}
+#scanFill{height:100%;background:#00d4ff;transition:width .25s linear}
+
+/* ── BIG CAMERA ACTIVATE BUTTON ── */
+#camActivate{
+  position:fixed;inset:0;z-index:25;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:20px;
+  background:rgba(1,5,9,0.0);
+  pointer-events:none;
+}
+#camActivate.visible{pointer-events:auto}
+
+#btnActivateBig{
+  font-family:'JetBrains Mono','Courier New',monospace;
+  font-size:13px;letter-spacing:.2em;font-weight:bold;
+  padding:18px 36px;
+  background:#00d4ff;color:#010509;
+  border:none;cursor:pointer;
+  box-shadow:0 0 40px rgba(0,212,255,0.5), 0 0 80px rgba(0,212,255,0.2);
+  clip-path:polygon(0 0,calc(100% - 14px) 0,100% 14px,100% 100%,0 100%);
+  transition:all .2s;
+  animation:pulseBtn 2.5s ease-in-out infinite;
+  pointer-events:auto;
+}
+#btnActivateBig:disabled{opacity:0.4;cursor:wait;animation:none}
+@keyframes pulseBtn{
+  0%,100%{box-shadow:0 0 30px rgba(0,212,255,0.5),0 0 60px rgba(0,212,255,0.2)}
+  50%{box-shadow:0 0 50px rgba(0,212,255,0.8),0 0 100px rgba(0,212,255,0.35)}
+}
+#btnActivateBig:active{transform:scale(.96)}
+
+.camHint{
+  font-size:8px;color:rgba(0,212,255,0.4);letter-spacing:.18em;
+  text-align:center;line-height:1.8;pointer-events:none;
+}
+.camHintIcon{font-size:2rem;margin-bottom:4px;opacity:0.5}
+
+#camError{
+  font-size:8px;color:#ff453a;
+  border:1px solid rgba(255,69,58,0.35);
+  padding:6px 12px;background:rgba(255,69,58,0.07);
+  display:none;text-align:center;letter-spacing:.08em;
+  max-width:280px;line-height:1.5;
+}
+
+/* ── CAMERA CONTROLS (shown when cam is ON) ── */
+#camOnControls{
+  position:fixed;top:54px;right:14px;z-index:25;
+  display:none;gap:6px;align-items:center;
+}
+#camOnControls.visible{display:flex}
+.camSmBtn{
+  font-family:inherit;font-size:7px;letter-spacing:.12em;
+  cursor:pointer;padding:5px 10px;border:none;transition:all .15s;
+}
+#btnFlip{background:rgba(0,212,255,0.1);color:#00d4ff;border:1px solid rgba(0,212,255,0.3)!important}
+#btnOff{background:rgba(255,69,58,0.1);color:#ff453a;border:1px solid rgba(255,69,58,0.3)!important}
+.camSmBtn:active{transform:scale(.93)}
+
+/* ── ENTITY PANEL ── */
+#entityToggle{
+  position:fixed;top:54px;right:14px;z-index:22;
+  font-family:inherit;font-size:7px;letter-spacing:.15em;
+  background:rgba(1,5,9,0.85);border:1px solid rgba(0,212,255,0.25);
+  color:#00d4ff;padding:5px 10px;cursor:pointer;
+  display:none;
+}
+#entityToggle.show{display:block}
+
+#entityPanel{
+  position:fixed;top:46px;right:0;z-index:21;
+  width:min(230px, 64vw);
+  background:rgba(1,5,9,0.9);
+  border-left:1px solid rgba(0,212,255,0.13);
+  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+  overflow-y:auto;
+  max-height:calc(100vh - 130px);
+  transform:translateX(100%);
+  transition:transform .25s ease;
+}
+#entityPanel.open{transform:translateX(0)}
+
+.panelHead{
+  font-size:7px;color:#0a84ff;letter-spacing:.18em;
+  padding:8px 12px 6px;
+  border-bottom:1px solid rgba(10,132,255,0.12);
+  display:flex;justify-content:space-between;align-items:center;
+}
+.panelHeadCount{color:rgba(232,244,255,.3);font-size:6px}
+.eItem{
+  padding:7px 12px;
+  border-bottom:1px solid rgba(255,255,255,0.03);
+  cursor:default;transition:background .15s;
+  border-left:2px solid transparent;
+}
+.eRow{display:flex;justify-content:space-between;align-items:center}
+.eName{color:rgba(232,244,255,.9);font-size:8.5px;letter-spacing:.02em;text-transform:uppercase}
+.eConf{font-size:8px;flex-shrink:0;margin-left:8px}
+.eType{color:rgba(232,244,255,.3);font-size:6.5px;margin-top:2px;letter-spacing:.1em}
+.eEmpty{padding:16px 12px;font-size:7px;color:rgba(232,244,255,.25);letter-spacing:.1em;text-align:center;line-height:1.8}
+
+/* ── BOTTOM HUD ── */
+#hudBot{
+  position:fixed;bottom:0;left:0;right:0;z-index:20;
+  background:linear-gradient(0deg,rgba(1,5,9,.97) 0%,transparent 100%);
+  padding:8px 14px 12px;
+}
+#modeBar{display:flex;gap:4px;flex-wrap:wrap;margin-bottom:7px}
+.mBtn{
+  font-family:inherit;font-size:7.5px;letter-spacing:.12em;
+  padding:5px 10px;cursor:pointer;transition:all .15s;
+  background:transparent;color:rgba(232,244,255,.3);
+  border:1px solid rgba(255,255,255,.07);
+}
+.mBtn:active{transform:scale(.94)}
+#agentRow{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+#metrics{margin-left:auto;display:flex;gap:14px;flex-shrink:0}
+.met{text-align:center}
+.metV{font-size:10px;font-weight:bold}
+.metL{font-size:6px;color:rgba(232,244,255,.22);letter-spacing:.09em;margin-top:1px}
+#dragHint{
+  margin-top:5px;font-size:6.5px;
+  color:rgba(232,244,255,.16);letter-spacing:.12em;text-align:center
+}
+</style>
+</head>
+<body>
+
+<video id="camVideo" autoplay playsinline muted></video>
+<canvas id="detCanvas"></canvas>
+<div id="noCamBg"></div>
+<div id="vignette"></div>
+<div id="scanGrid"></div>
+<div id="jarvisScan"></div>
+<canvas id="threeCanvas"></canvas>
+
+<div class="corner" id="cTL"></div>
+<div class="corner" id="cTR"></div>
+<div class="corner" id="cBL"></div>
+<div class="corner" id="cBR"></div>
+
+<!-- TOP HUD -->
+<div id="hudTop">
+  <div style="display:flex;align-items:center;gap:8px;overflow:hidden">
+    <span class="hudLogo">◈ REALITYOS</span>
+  </div>
+  <div class="hudRight">
+    <span class="hudMode" id="hudModeLabel" style="color:#00d4ff">VISION</span>
+    <div class="hudLive">
+      <div class="liveDot" id="liveDot" style="background:#ff453a;box-shadow:0 0 5px #ff453a;animation:blink 1.5s infinite"></div>
+      <span id="liveLabel" style="color:#ff453a">STANDBY</span>
+    </div>
+  </div>
+</div>
+
+<!-- Model load / status -->
+<div id="scanBar">
+  <span id="scanLabel">MODELS · STANDBY</span>
+  <div id="scanProgress"><div id="scanFill" style="width:0%"></div></div>
+</div>
+
+<!-- BIG CAMERA ACTIVATE (center screen) -->
+<div id="camActivate" class="visible">
+  <div class="camHintIcon">📷</div>
+  <button id="btnActivateBig" onclick="activate()">
+    ⬡ &nbsp;ACTIVATE LIVE CAMERA
+  </button>
+  <div class="camHint">
+    POINT YOUR PHONE AT THE WORLD<br>
+    REALITYOS WILL DETECT REAL OBJECTS<br>
+    AND TRACK BODY POSE LIVE
+  </div>
+  <div id="camError"></div>
+</div>
+
+<!-- Camera on controls (top bar) -->
+<div id="camOnControls">
+  <button class="camSmBtn" id="btnFlip" onclick="flipCamera()">⟳ FLIP</button>
+  <button class="camSmBtn" id="btnOff" onclick="stopCamera()">✕ OFF</button>
+</div>
+
+<!-- Entity panel toggle -->
+<button id="entityToggle" onclick="togglePanel()">ENTITIES ▸</button>
+
+<!-- Entity panel -->
+<div id="entityPanel">
+  <div class="panelHead">
+    <span>LIVE DETECTIONS</span>
+    <span class="panelHeadCount" id="panelCount">0 ACTIVE</span>
+  </div>
+  <div id="eList"><div class="eEmpty">NO OBJECTS DETECTED YET<br>POINT CAMERA AT A SCENE</div></div>
+</div>
+
+<!-- Bottom HUD -->
+<div id="hudBot">
+  <div id="modeBar"></div>
+  <div id="agentRow">
+    <div id="metrics">
+      <div class="met"><div class="metV" id="mEnt" style="color:#00d4ff">0</div><div class="metL">OBJECTS</div></div>
+      <div class="met"><div class="metV" id="mPose" style="color:#00d4ff">0</div><div class="metL">POSES</div></div>
+      <div class="met"><div class="metV" id="mFps" style="color:#00d4ff">0</div><div class="metL">FPS</div></div>
+    </div>
+  </div>
+  <div id="dragHint">LIVE OBJECT + POSE DETECTION · DRAG BACKGROUND TO ORBIT</div>
+</div>
+
+<!-- Three.js for ambient background scene -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/128/three.min.js"></script>
+
+<!-- TensorFlow.js + detection models for REAL live analysis
+     (using the single bundled tfjs package, not split internals, to
+     avoid version-skew / load-order failures between sub-packages) -->
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.17.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/pose-detection@2.1.3/dist/pose-detection.min.js"></script>
+
+<script>
+/* ── PALETTE / MODE CONFIG ── */
+const PAL = { wireGlow:0x00d4ff, wireBlue:0x0a84ff, gridFloor:0x0a3a5a, gridAlt:0x062538,
+               green:0x30d158, amber:0xff9f0a, purple:0xbf5af2 };
+const MODES = ["VISION","POSE","BOTH"];
+const MC = { VISION:"#00d4ff", POSE:"#bf5af2", BOTH:"#30d158" };
+let currentMode = "BOTH", accentCSS = MC.BOTH;
+
+/* COCO-SSD label -> accent color (cycles through palette for variety) */
+const LABEL_COLORS = ["#00d4ff","#30d158","#ff9f0a","#bf5af2","#ff453a","#0a84ff","#ffd60a"];
+function colorForLabel(label){
+  let h=0; for(let i=0;i<label.length;i++) h=(h*31+label.charCodeAt(i))>>>0;
+  return LABEL_COLORS[h % LABEL_COLORS.length];
+}
+
+let stream=null, facing="environment";
+let objModel=null, poseModel=null;
+let modelsReady=false, detecting=false;
+let lastObjects=[], lastPoses=[];
+let panelOpen=false;
+let frameCount=0, lastFpsTime=performance.now(), fps=0;
+
+const video=document.getElementById("camVideo");
+const detCanvas=document.getElementById("detCanvas");
+const detCtx=detCanvas.getContext("2d");
+
+/* ── MODEL LOADING ── */
+async function loadModels(){
+  if(typeof tf === "undefined"){
+    throw new Error("TF.js failed to load from CDN — check network/ad-block");
+  }
+  setScanStatus("LOADING TF.JS BACKEND...", 8);
+  await tf.setBackend("webgl");
+  await tf.ready();
+
+  if(typeof cocoSsd === "undefined"){
+    throw new Error("COCO-SSD script failed to load from CDN");
+  }
+  setScanStatus("LOADING OBJECT MODEL...", 35);
+  objModel = await cocoSsd.load({ base: "lite_mobilenet_v2" });
+
+  if(typeof poseDetection === "undefined"){
+    throw new Error("pose-detection script failed to load from CDN");
+  }
+  setScanStatus("LOADING POSE MODEL...", 70);
+  poseModel = await poseDetection.createDetector(
+    poseDetection.SupportedModels.MoveNet,
+    { modelType: poseDetection.movenet.modelType.SINGLEPOSE_LIGHTNING }
+  );
+  setScanStatus("MODELS READY", 100);
+  modelsReady = true;
+}
+
+function setScanStatus(label, pct){
+  document.getElementById("scanLabel").textContent = label;
+  document.getElementById("scanFill").style.width = pct+"%";
+}
+
+/* ── ACTIVATE: load models (if needed) then start camera ── */
+async function activate(){
+  const btn = document.getElementById("btnActivateBig");
+  const errEl = document.getElementById("camError");
+  errEl.style.display="none";
+  btn.disabled = true;
+  btn.textContent = "⬡  PREPARING...";
+  try{
+    if(!modelsReady) await loadModels();
+    await startCamera(facing);
+    btn.disabled = false;
+    btn.textContent = "⬡  ACTIVATE LIVE CAMERA";
+  }catch(e){
+    btn.disabled = false;
+    btn.textContent = "⬡  ACTIVATE LIVE CAMERA";
+    console.error("Activation failed:", e);
+    errEl.textContent = "STARTUP FAILED — " + (e && e.message ? e.message : "unknown error, see console");
+    errEl.style.display = "block";
+    setScanStatus("STARTUP FAILED", 0);
+  }
+}
+
+async function startCamera(face){
+  const errEl=document.getElementById("camError");
+  errEl.style.display="none";
+  try{
+    if(stream){ stream.getTracks().forEach(t=>t.stop()); }
+    stream = await navigator.mediaDevices.getUserMedia({
+      video:{ facingMode:face, width:{ideal:1280}, height:{ideal:720} },
+      audio:false
+    });
+    facing=face;
+    video.srcObject=stream;
+    await video.play();
+    video.classList.add("active");
+    detCanvas.classList.add("active");
+    document.getElementById("camActivate").classList.remove("visible");
+    document.getElementById("camActivate").style.display="none";
+    document.getElementById("camOnControls").classList.add("visible");
+    document.getElementById("entityToggle").classList.add("show");
+    document.getElementById("liveDot").style.cssText="width:6px;height:6px;border-radius:50%;background:#30d158;box-shadow:0 0 6px #30d158;animation:blink 1.5s infinite;flex-shrink:0";
+    document.getElementById("liveLabel").style.color="#30d158";
+    document.getElementById("liveLabel").textContent="LIVE";
+    document.getElementById("noCamBg").style.opacity="0";
+    document.getElementById("jarvisScan").classList.add("on");
+    document.getElementById("threeCanvas").classList.add("dimmed");
+    sizeDetCanvas();
+    if(!detecting){ detecting=true; detectLoop(); }
+  }catch(e){
+    const msg=e.name==="NotAllowedError"
+      ?"PERMISSION DENIED — Allow camera in browser settings"
+      :e.name==="NotFoundError"
+      ?"NO CAMERA FOUND on this device"
+      :(e.message||"Camera unavailable");
+    errEl.textContent=msg;
+    errEl.style.display="block";
+    throw e;
+  }
+}
+
+function stopStream(){
+  if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;}
+  video.srcObject=null;
+  video.classList.remove("active");
+}
+
+function stopCamera(){
+  stopStream();
+  detecting=false;
+  detCanvas.classList.remove("active");
+  detCtx.clearRect(0,0,detCanvas.width,detCanvas.height);
+  document.getElementById("camActivate").style.display="flex";
+  setTimeout(()=>{document.getElementById("camActivate").classList.add("visible");},10);
+  document.getElementById("camActivate").style.opacity="1";
+  document.getElementById("camOnControls").classList.remove("visible");
+  document.getElementById("entityToggle").classList.remove("show");
+  document.getElementById("liveDot").style.cssText="width:6px;height:6px;border-radius:50%;background:#ff453a;box-shadow:0 0 5px #ff453a;animation:blink 1.5s infinite;flex-shrink:0";
+  document.getElementById("liveLabel").style.color="#ff453a";
+  document.getElementById("liveLabel").textContent="STANDBY";
+  document.getElementById("noCamBg").style.opacity="1";
+  document.getElementById("jarvisScan").classList.remove("on");
+  document.getElementById("threeCanvas").classList.remove("dimmed");
+  lastObjects=[]; lastPoses=[];
+  renderEntityPanel();
+  if(panelOpen) togglePanel();
+}
+
+function flipCamera(){ startCamera(facing==="environment"?"user":"environment"); }
+
+function sizeDetCanvas(){
+  detCanvas.width = window.innerWidth;
+  detCanvas.height = window.innerHeight;
+}
+window.addEventListener("resize", sizeDetCanvas);
+
+/* ── LIVE DETECTION LOOP ──────────────────────────────────────────────────
+   Reads actual video frames every cycle and runs:
+   - COCO-SSD object detection (when mode is VISION or BOTH)
+   - MoveNet pose detection (when mode is POSE or BOTH)
+   Draws real bounding boxes / skeleton onto detCanvas, scaled to the
+   video's actual displayed size (object-fit: cover aware). */
+async function detectLoop(){
+  if(!detecting) return;
+  if(video.readyState >= 2 && video.videoWidth > 0){
+    try{
+      const wantObjects = (currentMode==="VISION"||currentMode==="BOTH") && objModel;
+      const wantPose = (currentMode==="POSE"||currentMode==="BOTH") && poseModel;
+
+      const [objects, poses] = await Promise.all([
+        wantObjects ? objModel.detect(video) : Promise.resolve([]),
+        wantPose ? poseModel.estimatePoses(video) : Promise.resolve([])
+      ]);
+
+      lastObjects = objects;
+      lastPoses = poses;
+      drawOverlay(objects, poses);
+      renderEntityPanel();
+      updateMetrics(objects, poses);
+    }catch(e){
+      console.warn("detect error", e);
+    }
+  }
+  frameCount++;
+  const now = performance.now();
+  if(now - lastFpsTime > 1000){
+    fps = Math.round(frameCount * 1000 / (now-lastFpsTime));
+    frameCount = 0; lastFpsTime = now;
+    document.getElementById("mFps").textContent = fps;
+  }
+  requestAnimationFrame(detectLoop);
+}
+
+/* Maps video-pixel coords to on-screen coords, accounting for
+   object-fit:cover cropping so boxes land exactly on real objects. */
+function videoToScreen(x, y){
+  const vw=video.videoWidth, vh=video.videoHeight;
+  const sw=window.innerWidth, sh=window.innerHeight;
+  const scale = Math.max(sw/vw, sh/vh);
+  const dw=vw*scale, dh=vh*scale;
+  const ox=(sw-dw)/2, oy=(sh-dh)/2;
+  return [ ox + x*scale, oy + y*scale, scale ];
+}
+
+function drawOverlay(objects, poses){
+  detCtx.clearRect(0,0,detCanvas.width,detCanvas.height);
+
+  // Object bounding boxes
+  objects.forEach(obj=>{
+    const [bx,by,bw,bh] = obj.bbox;
+    const [sx1,sy1,scale] = videoToScreen(bx,by);
+    const sw = bw*scale, sh = bh*scale;
+    const col = colorForLabel(obj.class);
+    detCtx.strokeStyle = col;
+    detCtx.lineWidth = 2;
+    detCtx.shadowColor = col;
+    detCtx.shadowBlur = 8;
+    detCtx.strokeRect(sx1, sy1, sw, sh);
+    detCtx.shadowBlur = 0;
+    // corner ticks for HUD feel
+    const t=10;
+    detCtx.lineWidth=3;
+    [[sx1,sy1,1,1],[sx1+sw,sy1,-1,1],[sx1,sy1+sh,1,-1],[sx1+sw,sy1+sh,-1,-1]].forEach(([cx,cy,dx,dy])=>{
+      detCtx.beginPath();
+      detCtx.moveTo(cx, cy+t*dy); detCtx.lineTo(cx,cy); detCtx.lineTo(cx+t*dx,cy);
+      detCtx.stroke();
+    });
+    // label
+    const label = `${obj.class.toUpperCase()} ${Math.round(obj.score*100)}%`;
+    detCtx.font = "bold 11px 'JetBrains Mono', monospace";
+    const tw = detCtx.measureText(label).width;
+    detCtx.fillStyle = "rgba(1,5,9,0.75)";
+    detCtx.fillRect(sx1, sy1-18, tw+10, 16);
+    detCtx.fillStyle = col;
+    detCtx.fillText(label, sx1+5, sy1-6);
+  });
+
+  // Pose skeletons
+  const EDGES = [[5,7],[7,9],[6,8],[8,10],[5,6],[5,11],[6,12],[11,12],
+                 [11,13],[13,15],[12,14],[14,16],[0,5],[0,6]];
+  poses.forEach(pose=>{
+    const pts = pose.keypoints.map(k=>{
+      const [sx,sy] = videoToScreen(k.x, k.y);
+      return {x:sx, y:sy, score:k.score, name:k.name};
+    });
+    detCtx.strokeStyle = "#bf5af2";
+    detCtx.lineWidth = 3;
+    detCtx.shadowColor = "#bf5af2";
+    detCtx.shadowBlur = 6;
+    EDGES.forEach(([a,b])=>{
+      const pa=pts[a], pb=pts[b];
+      if(pa && pb && pa.score>0.3 && pb.score>0.3){
+        detCtx.beginPath();
+        detCtx.moveTo(pa.x,pa.y); detCtx.lineTo(pb.x,pb.y);
+        detCtx.stroke();
+      }
+    });
+    detCtx.shadowBlur = 0;
+    pts.forEach(p=>{
+      if(p.score>0.3){
+        detCtx.beginPath();
+        detCtx.arc(p.x,p.y,4,0,Math.PI*2);
+        detCtx.fillStyle="#e8f4ff";
+        detCtx.fill();
+        detCtx.lineWidth=1.5;
+        detCtx.strokeStyle="#bf5af2";
+        detCtx.stroke();
+      }
+    });
+  });
+}
+
+function updateMetrics(objects, poses){
+  document.getElementById("mEnt").textContent = objects.length;
+  document.getElementById("mPose").textContent = poses.length;
+}
+
+/* ── ENTITY PANEL — driven entirely by real detection results ── */
+function renderEntityPanel(){
+  const list = document.getElementById("eList");
+  const count = lastObjects.length + lastPoses.length;
+  document.getElementById("panelCount").textContent = count + " ACTIVE";
+
+  if(count===0){
+    list.innerHTML = `<div class="eEmpty">NO OBJECTS DETECTED YET<br>POINT CAMERA AT A SCENE</div>`;
+    return;
+  }
+
+  let html = "";
+  // group identical labels with counts
+  const tally = {};
+  lastObjects.forEach(o=>{
+    const key=o.class;
+    if(!tally[key]) tally[key]={count:0,maxScore:0};
+    tally[key].count++;
+    tally[key].maxScore=Math.max(tally[key].maxScore,o.score);
+  });
+  Object.entries(tally).sort((a,b)=>b[1].maxScore-a[1].maxScore).forEach(([label,info])=>{
+    const col = colorForLabel(label);
+    html += `<div class="eItem" style="border-left-color:${col}">
+      <div class="eRow">
+        <span class="eName">${label}${info.count>1?` ×${info.count}`:""}</span>
+        <span class="eConf" style="color:${col}">${Math.round(info.maxScore*100)}%</span>
+      </div>
+      <div class="eType">OBJECT · COCO-SSD</div>
+    </div>`;
+  });
+  lastPoses.forEach((p,i)=>{
+    const visible = p.keypoints.filter(k=>k.score>0.3).length;
+    const avgScore = p.keypoints.reduce((s,k)=>s+k.score,0)/p.keypoints.length;
+    html += `<div class="eItem" style="border-left-color:#bf5af2">
+      <div class="eRow">
+        <span class="eName">PERSON POSE ${lastPoses.length>1?(i+1):""}</span>
+        <span class="eConf" style="color:#bf5af2">${Math.round(avgScore*100)}%</span>
+      </div>
+      <div class="eType">${visible}/17 KEYPOINTS · MOVENET</div>
+    </div>`;
+  });
+  list.innerHTML = html;
+}
+
+function togglePanel(){
+  panelOpen=!panelOpen;
+  document.getElementById("entityPanel").classList.toggle("open",panelOpen);
+  document.getElementById("entityToggle").textContent=panelOpen?"ENTITIES ✕":"ENTITIES ▸";
+}
+document.addEventListener("click",e=>{
+  if(panelOpen &&
+     !document.getElementById("entityPanel").contains(e.target) &&
+     e.target!==document.getElementById("entityToggle")){
+    panelOpen=false;
+    document.getElementById("entityPanel").classList.remove("open");
+    document.getElementById("entityToggle").textContent="ENTITIES ▸";
+  }
+});
+
+/* ── MODE BAR — switches which model(s) run live ── */
+(function(){
+  const bar=document.getElementById("modeBar");
+  MODES.forEach(m=>{
+    const b=document.createElement("button");
+    b.className="mBtn"+(m===currentMode?" active":"");
+    b.id="mBtn_"+m; b.textContent=m;
+    b.onclick=()=>setMode(m);
+    bar.appendChild(b);
+  });
+  setMode(currentMode);
+})();
+
+function setMode(m){
+  currentMode=m; accentCSS=MC[m];
+  document.getElementById("hudModeLabel").textContent=m;
+  document.getElementById("hudModeLabel").style.color=accentCSS;
+  document.getElementById("scanFill").style.background=accentCSS;
+  ["mEnt","mPose","mFps"].forEach(id=>document.getElementById(id).style.color=accentCSS);
+  MODES.forEach(mm=>{
+    const b=document.getElementById("mBtn_"+mm);
+    if(mm===m){
+      b.style.cssText=`background:${accentCSS};color:#010509;border-color:${accentCSS};font-weight:bold;box-shadow:0 0 10px ${accentCSS}44`;
+    } else {
+      b.style.cssText="background:transparent;color:rgba(232,244,255,0.3);border-color:rgba(255,255,255,0.07);box-shadow:none;font-weight:normal";
+    }
+  });
+  if(currentMode!=="BOTH"&&currentMode!=="POSE"){ lastPoses=[]; }
+  if(currentMode!=="BOTH"&&currentMode!=="VISION"){ lastObjects=[]; }
+}
+
+/* ── AMBIENT THREE.JS BACKGROUND SCENE ──────────────────────────────────
+   Decorative cyberpunk wireframe, kept from the original HUD design.
+   Dims automatically once live camera detection is active so it reads
+   as atmosphere rather than competing with real detection results. */
+const canvas=document.getElementById("threeCanvas");
+const renderer=new THREE.WebGLRenderer({canvas,antialias:true,alpha:true});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio,2));
+renderer.setClearColor(0x000000,0);
+renderer.setSize(window.innerWidth,window.innerHeight);
+
+const scene=new THREE.Scene();
+scene.fog=new THREE.FogExp2(0x010509,0.030);
+const cam3=new THREE.PerspectiveCamera(52,window.innerWidth/window.innerHeight,0.1,200);
+cam3.position.set(8,5,12); cam3.lookAt(0,0,0);
+scene.add(new THREE.AmbientLight(0x0a1a3a,2));
+const ptL=new THREE.PointLight(PAL.wireGlow,1.5,22);
+ptL.position.set(0,4,0); scene.add(ptL);
+
+function mkE(geo,col,op=1){
+  return new THREE.LineSegments(
+    new THREE.EdgesGeometry(geo),
+    new THREE.LineBasicMaterial({color:col,transparent:true,opacity:op}));
+}
+function add3(o,x,y,z){o.position.set(x,y,z);scene.add(o);return o;}
+
+const g1=add3(new THREE.GridHelper(28,28,PAL.gridFloor,PAL.gridFloor),0,-3.5,0);
+g1.material.opacity=0.22;g1.material.transparent=true;
+const g2=add3(new THREE.GridHelper(28,56,PAL.gridAlt,PAL.gridAlt),0,-3.5,0);
+g2.material.opacity=0.055;g2.material.transparent=true;
+
+add3(mkE(new THREE.BoxGeometry(22,10,18),PAL.wireBlue,0.07),0,1.5,0);
+[[-9.5,4.5,-7.5],[9.5,4.5,-7.5],[-9.5,4.5,7.5],[9.5,4.5,7.5],
+ [-9.5,-3.5,-7.5],[9.5,-3.5,-7.5],[-9.5,-3.5,7.5],[9.5,-3.5,7.5]
+].forEach(([x,y,z])=>add3(mkE(new THREE.BoxGeometry(0.8,0.8,0.8),PAL.wireGlow,0.28),x,y,z));
+
+const pN=600,pp=new Float32Array(pN*3);
+for(let i=0;i<pN;i++){pp[i*3]=(Math.random()-.5)*22;pp[i*3+1]=(Math.random()-.5)*10;pp[i*3+2]=(Math.random()-.5)*18;}
+const pGeo=new THREE.BufferGeometry();
+pGeo.setAttribute("position",new THREE.BufferAttribute(pp,3));
+const parts=new THREE.Points(pGeo,new THREE.PointsMaterial({color:PAL.wireGlow,size:0.044,transparent:true,opacity:0.22}));
+scene.add(parts);
+
+let drag=false,px=0,py=0,theta=0.5,phi=0.42,radius=16,lastPinch=0,frameN=0;
+const getXY=e=>e.touches?[e.touches[0].clientX,e.touches[0].clientY]:[e.clientX,e.clientY];
+canvas.addEventListener("mousedown",e=>{drag=true;[px,py]=getXY(e);});
+canvas.addEventListener("touchstart",e=>{
+  if(e.touches.length===1){drag=true;[px,py]=getXY(e);}
+  if(e.touches.length===2){lastPinch=Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY);}
+},{passive:true});
+window.addEventListener("mouseup",()=>drag=false);
+window.addEventListener("touchend",()=>drag=false);
+window.addEventListener("mousemove",e=>{
+  if(!drag)return;
+  const[cx,cy]=getXY(e);
+  theta-=(cx-px)*0.005; phi=Math.max(0.07,Math.min(1.38,phi-(cy-py)*0.005));
+  px=cx;py=cy;
+});
+window.addEventListener("touchmove",e=>{
+  if(e.touches.length===2){
+    const d=Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY);
+    radius=Math.max(5,Math.min(30,radius-(d-lastPinch)*0.04));
+    lastPinch=d;
+  } else if(drag&&e.touches.length===1){
+    const[cx,cy]=getXY(e);
+    theta-=(cx-px)*0.005; phi=Math.max(0.07,Math.min(1.38,phi-(cy-py)*0.005));
+    px=cx;py=cy;
+  }
+},{passive:true});
+canvas.addEventListener("wheel",e=>{radius=Math.max(5,Math.min(30,radius+e.deltaY*0.022));},{passive:true});
+
+function tick(){
+  requestAnimationFrame(tick);
+  frameN++;
+  cam3.position.x=radius*Math.sin(theta)*Math.cos(phi);
+  cam3.position.y=radius*Math.sin(phi)+1;
+  cam3.position.z=radius*Math.cos(theta)*Math.cos(phi);
+  cam3.lookAt(0,0,0);
+  parts.rotation.y=frameN*0.00036;
+  renderer.render(scene,cam3);
+}
+tick();
+
+window.addEventListener("resize",()=>{
+  renderer.setSize(window.innerWidth,window.innerHeight);
+  cam3.aspect=window.innerWidth/window.innerHeight;
+  cam3.updateProjectionMatrix();
+});
+</script>
+</body>
+</html>
+
+
+
+
+
